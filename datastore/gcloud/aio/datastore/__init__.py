@@ -143,6 +143,7 @@ The full list of classes which may be overridden in this way is:
         key_kind.path_element_kind = PathElement
         mutation_result_kind = MutationResult
         mutation_result_kind.key_kind = Key
+        mutation_result_kind.value_kind = Value
         query_result_batch_kind = QueryResultBatch
         query_result_batch_kind.entity_result_kind = EntityResult
         value_kind = Value

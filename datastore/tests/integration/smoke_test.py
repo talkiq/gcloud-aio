@@ -127,6 +127,42 @@ async def test_mutation_result(creds: str, kind: str, project: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_mutation_result_transform_results(
+    creds: str, kind: str, project: str,
+) -> None:
+    key = Key(project, [PathElement(kind, name=f'test_record_{uuid.uuid4()}')])
+
+    async with Session() as s:
+        ds = Datastore(project=project, service_file=creds, session=s)
+
+        await ds.insert(key, {'counter': 5}, session=s)
+
+        try:
+            # make_mutation doesn't support property transforms, so we add
+            # them to the mutation dict directly. Transforms are applied after
+            # the mutation writes its properties, so counter goes 5 -> 6.
+            mutation = ds.make_mutation(
+                Operation.UPDATE, key, properties={'counter': 5},
+            )
+            mutation['propertyTransforms'] = [
+                {'property': 'counter', 'increment': {'integerValue': '1'}},
+            ]
+            transaction = await ds.beginTransaction(session=s)
+            result = await ds.commit(
+                [mutation], transaction=transaction, session=s,
+            )
+
+            assert len(result['mutationResults']) == 1
+            transform_results = result['mutationResults'][0].transform_results
+            assert transform_results == [Value(6)]
+
+            actual = await ds.lookup([key], session=s)
+            assert actual['found'][0].entity.properties == {'counter': 6}
+        finally:
+            await ds.delete(key, session=s)
+
+
+@pytest.mark.asyncio
 async def test_insert_value_object(
     creds: str, kind: str, project: str,
 ) -> None:
