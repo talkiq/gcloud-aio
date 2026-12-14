@@ -492,7 +492,7 @@ url = "../datastore"
 
 [[package]]
 name = "gcloud-rest-storage"
-version = "9.6.5"
+version = "9.6.6"
 description = "Python Client for Google Cloud Storage"
 optional = false
 python-versions = ">= 3.11.3, < 4.0"
