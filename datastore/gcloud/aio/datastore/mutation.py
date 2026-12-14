@@ -2,6 +2,7 @@ from typing import Any
 from typing import Self
 
 from .key import Key
+from .value import Value
 
 
 # https://cloud.google.com/datastore/docs/reference/data/rest/v1/projects/commit#Mutation
@@ -13,14 +14,19 @@ class Mutation:
 # https://cloud.google.com/datastore/docs/reference/data/rest/v1/projects/commit#MutationResult
 class MutationResult:
     key_kind = Key
+    value_kind = Value
 
     def __init__(
         self, key: Key | None, version: str,
         conflict_detected: bool,
+        transform_results: list[Value] | None = None,
     ) -> None:
         self.key = key
         self.version = version
         self.conflict_detected = conflict_detected
+        # The value of each property after its transform, in the same order
+        # as the propertyTransforms of the mutation.
+        self.transform_results = transform_results or []
 
     def __eq__(self, other: Any) -> bool:
         if not isinstance(other, MutationResult):
@@ -39,13 +45,23 @@ class MutationResult:
             key = None
         version: str = data['version']
         conflict_detected: bool = data.get('conflictDetected', False)
-        return cls(key, version, conflict_detected)
+        transform_results = [
+            cls.value_kind.from_repr(v)
+            for v in data.get('transformResults', [])
+        ]
+        return cls(key, version, conflict_detected, transform_results)
 
     def to_repr(self) -> dict[str, Any]:
-        data = {
+        data: dict[str, Any] = {
             'version': self.version,
             'conflictDetected': self.conflict_detected,
         }
         if self.key:
             data['key'] = self.key.to_repr()
+        # NOTE: only written when present, same as the API response, so the
+        # output for mutations without transforms stays the same as before.
+        if self.transform_results:
+            data['transformResults'] = [
+                v.to_repr() for v in self.transform_results
+            ]
         return data
