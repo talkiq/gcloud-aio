@@ -1,7 +1,9 @@
 from typing import Any
 
 import pytest
+from gcloud.aio.datastore import Array
 from gcloud.aio.datastore import GQLQuery
+from gcloud.aio.datastore import Value
 from gcloud.aio.datastore.query import GQLCursor
 
 
@@ -65,6 +67,34 @@ class TestGQLQuery:
     @staticmethod
     def test_repr_returns_to_repr_as_string(query):
         assert repr(query) == str(query.to_repr())
+
+    @staticmethod
+    @pytest.mark.parametrize('values', [
+        [99, 'foo'],
+        [Value(99), Value('foo')],
+        [99, Value('foo')],
+        Array([Value(99), Value('foo')]),
+    ])
+    def test_to_repr_list_bindings(values):
+        expected = {
+            'value': {
+                'excludeFromIndexes': False,
+                'arrayValue': {
+                    'values': [
+                        {'excludeFromIndexes': False, 'integerValue': 99},
+                        {'excludeFromIndexes': False, 'stringValue': 'foo'},
+                    ],
+                },
+            },
+        }
+
+        output_data = GQLQuery(
+            'query_string', named_bindings={'values': values},
+            positional_bindings=[values],
+        ).to_repr()
+
+        assert output_data['namedBindings'] == {'values': expected}
+        assert output_data['positionalBindings'] == [expected]
 
     @staticmethod
     @pytest.fixture(scope='session')

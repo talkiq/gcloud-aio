@@ -1,6 +1,7 @@
 from typing import Any
 from typing import Self
 
+from .array import Array
 from .constants import MoreResultsType
 from .constants import ResultType
 from .entity import EntityResult
@@ -178,6 +179,14 @@ class GQLQuery(BaseQuery):
     def _param_to_repr(self, param: Any) -> dict[str, Any]:
         if isinstance(param, GQLCursor):
             return {'cursor': param.value}
+
+        if isinstance(param, list):
+            # As in PropertyFilter, allow folks to pass in a list directly (eg.
+            # for the IN and NOT IN operators) instead of as an Array.
+            param = Array([
+                x if isinstance(x, Value) else self.value_kind(x)
+                for x in param
+            ])
 
         return {'value': self.value_kind(param).to_repr()}
 
