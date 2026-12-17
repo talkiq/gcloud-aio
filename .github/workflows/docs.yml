@@ -27,7 +27,7 @@ jobs:
       # TODO: generate gcloud-rest-* docs
       # TODO: add -W after fixing build issues
       - run: sphinx-build -b html --keep-going . build/docs/
-      - uses: actions/upload-pages-artifact@v5.0.0
+      - uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: build/docs/
 
