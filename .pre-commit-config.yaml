@@ -169,7 +169,7 @@ repos:
     - flake8-builtins==3.2.0
     - flake8-comprehensions==3.17.0
 - repo: https://github.com/hhatto/autopep8
-  rev: v2.3.2
+  rev: v2.4.0
   hooks:
   - id: autopep8
     args: [-a, -i, -p2]
