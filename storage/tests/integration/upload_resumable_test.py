@@ -68,3 +68,32 @@ async def test_upload_resumable(
         assert downloaded_metadata['metadata']['b'] == '2'
 
         await storage.delete(bucket_name, res['name'])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('size', [0, 2045, 20 * 1024 * 1024])
+async def test_upload_iterator(bucket_name, creds, size):
+    object_name = f'{uuid.uuid4().hex}/{uuid.uuid4().hex}.bin'
+    expected_data = os.urandom(size)
+
+    async def produce():
+        for i in range(0, size, 100_000):
+            yield expected_data[i:i + 100_000]
+
+    async with Session() as session:
+        storage = Storage(service_file=creds, session=session)
+        res = await storage.upload(
+            bucket_name, object_name, produce(),
+            metadata={'metadata': {'a': 1}},
+        )
+        assert int(res['size']) == size
+
+        downloaded_data = await storage.download(bucket_name, res['name'])
+        assert expected_data == downloaded_data
+
+        downloaded_metadata = await storage.download_metadata(
+            bucket_name, res['name'],
+        )
+        assert downloaded_metadata['metadata']['a'] == '1'
+
+        await storage.delete(bucket_name, res['name'])
