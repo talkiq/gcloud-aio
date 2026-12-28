@@ -631,7 +631,16 @@ class Storage:
         Formats the fixed-key metadata keys as wanted by the multipart API.
 
         Ex: Content-Disposition --> contentDisposition
+
+        Keys without a dash are already in the API's camelCase form (eg.
+        ``cacheControl``), so only their first letter is lowercased, unless
+        the whole key is upper case (eg. ``CRC32C``), which is lowercased.
         """
+        if '-' not in key:
+            if key.isupper():
+                return key.lower()
+            return key[:1].lower() + key[1:]
+
         parts = key.split('-')
         parts = [parts[0].lower()] + [p.capitalize() for p in parts[1:]]
         return ''.join(parts)
