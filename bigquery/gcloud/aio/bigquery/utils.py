@@ -1,3 +1,4 @@
+import base64
 import datetime
 import decimal
 import logging
@@ -92,7 +93,7 @@ def parse(field: dict[str, Any], value: Any) -> Any:
                 x, decimal.Context(prec=77),
             ),
             'BOOLEAN': lambda x: x == 'true',
-            'BYTES': bytes,
+            'BYTES': base64.b64decode,
             'DATE': datetime.date.fromisoformat,
             'FLOAT': float,
             'INTEGER': int,

@@ -39,6 +39,13 @@ def test_flatten(data, expected):
         ({'type': 'BOOLEAN', 'mode': 'NULLABLE'}, 'false', False),
         ({'type': 'BOOLEAN', 'mode': 'NULLABLE'}, 'true', True),
 
+        ({'type': 'BYTES', 'mode': 'NULLABLE'}, 'YWJj', b'abc'),
+        ({'type': 'BYTES', 'mode': 'NULLABLE'}, '', b''),
+        (
+            {'type': 'BYTES', 'mode': 'REPEATED'},
+            [{'v': 'YWJj'}, {'v': '/w=='}], [b'abc', b'\xff'],
+        ),
+
         ({'type': 'FLOAT', 'mode': 'NULLABLE'}, '0.0', 0.0),
         ({'type': 'FLOAT', 'mode': 'NULLABLE'}, '1.25', 1.25),
 
