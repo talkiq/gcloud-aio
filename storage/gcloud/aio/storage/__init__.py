@@ -67,6 +67,19 @@ more complicated operations:
             ]
         )
 
+To upload data you do not want to hold in memory or do not know the size of,
+you can pass iterators of ``bytes`` or ``str``, such as async generators. Long
+ones are uploaded in chunks as they are read:
+
+.. code-block:: python
+
+    async def produce():
+        while data := await reader.read(4096):
+            yield data
+
+    async with Storage() as client:
+        await client.upload('my-bucket-name', 'path/in/gcs', produce())
+
 You can also refer to the `smoke test`_ for more info and examples.
 
 Note that you can also let ``gcloud-aio-storage`` do its own session

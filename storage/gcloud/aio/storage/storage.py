@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines
 import binascii
 import enum
 import gzip
@@ -7,6 +8,9 @@ import logging
 import mimetypes
 import os
 import warnings
+import zlib
+from collections.abc import AsyncIterable
+from collections.abc import AsyncIterator
 from collections.abc import Iterator
 from typing import Any
 from typing import AnyStr
@@ -49,6 +53,8 @@ API_ROOT = 'https://www.googleapis.com'
 # host than the JSON API.
 API_ROOT_SIGNED_URL = 'https://storage.googleapis.com'
 MAX_CONTENT_LENGTH_SIMPLE_UPLOAD = 5 * 1024 * 1024  # 5 MB
+# Must be a multiple of 256 KiB; GCS recommends at least 8 MiB.
+UPLOAD_CHUNK_SIZE = 8 * 1024 * 1024
 SCOPES = [
     'https://www.googleapis.com/auth/devstorage.full_control',
 ]
@@ -443,10 +449,36 @@ class Storage:
         zipped: bool = False,
         timeout: int = 30,
     ) -> dict[str, Any]:
+        """
+        Uploads `file_data`: bytes, strings, file-like objects or iterators of
+        bytes or strings, such as async generators.
+
+        Iterators longer than `UPLOAD_CHUNK_SIZE` are sent as a resumable
+        upload with one request per chunk of up to that size, and `timeout`
+        applies to each chunk. With `force_resumable_upload=False` they are
+        read into memory and sent at once instead.
+        """
         url = f'{self._api_root_write}/{bucket}/o'
+        parameters = parameters or {}
+
+        if self._is_iterator(file_data):
+            chunks = self._iter_chunks(file_data)
+            buffer = bytearray()
+            exhausted = await self._fill_buffer(
+                buffer, chunks,
+                None if force_resumable_upload is False else UPLOAD_CHUNK_SIZE,
+            )
+            if not exhausted:
+                return await self._upload_chunks(
+                    url, object_name, buffer, chunks, parameters,
+                    content_type=content_type, headers=headers,
+                    metadata=metadata, session=session, zipped=zipped,
+                    timeout=timeout,
+                )
+            file_data = bytes(buffer)
+
         stream = self._preprocess_data(file_data)
 
-        parameters = parameters or {}
         if zipped:
             parameters['contentEncoding'] = 'gzip'
             # Here we load the file-like object data into memory in chunks and
@@ -565,6 +597,61 @@ class Storage:
             return data  # type: ignore[return-value]
 
         raise TypeError(f'unsupported upload type: "{type(data)}"')
+
+    @staticmethod
+    def _is_iterator(data: Any) -> bool:
+        # File objects are iterators too, but we can seek in those
+        return (
+            isinstance(data, (AsyncIterable, Iterator))
+            and not isinstance(data, io.IOBase)
+        )
+
+    @staticmethod
+    async def _iter_chunks(data: Any) -> AsyncIterator[bytes]:
+        def split(chunk: bytes | str) -> Iterator[bytes]:
+            size = UPLOAD_CHUNK_SIZE
+            if isinstance(chunk, str):
+                size //= 4  # UTF-8 needs up to 4 bytes per character
+            for i in range(0, len(chunk), size):
+                part = chunk[i:i + size]
+                yield part.encode('utf-8') if isinstance(part, str) else part
+
+        if isinstance(data, AsyncIterable):
+            async for chunk in data:
+                for part in split(chunk):
+                    yield part
+        else:
+            for chunk in data:
+                for part in split(chunk):
+                    yield part
+
+    @staticmethod
+    async def _compress_chunks(
+        head: bytes, chunks: AsyncIterator[bytes],
+    ) -> AsyncIterator[bytes]:
+        compressor = zlib.compressobj(wbits=zlib.MAX_WBITS | 16)  # gzip
+        yield compressor.compress(head)
+        async for chunk in chunks:
+            yield compressor.compress(chunk)
+        yield compressor.flush()
+
+    @staticmethod
+    async def _fill_buffer(
+        buffer: bytearray, chunks: AsyncIterator[bytes], size: int | None,
+    ) -> bool:
+        """
+        Reads from chunks until buffer has more than size bytes. Returns
+        whether chunks got exhausted before that.
+        """
+        if size is not None and len(buffer) > size:
+            return False
+
+        async for chunk in chunks:
+            buffer += chunk
+            if size is not None and len(buffer) > size:
+                return False
+
+        return True
 
     @staticmethod
     def _compress_file_in_chunks(input_stream: IO[AnyStr],
@@ -818,6 +905,85 @@ class Storage:
             session=session, timeout=timeout,
         )
 
+    async def _upload_chunks(
+        self, url: str, object_name: str,
+        head: bytearray, chunks: AsyncIterator[bytes],
+        params: dict[str, str], *,
+        content_type: str | None = None,
+        headers: dict[str, str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        session: Session | None = None,
+        zipped: bool = False,
+        timeout: int = 30,
+    ) -> dict[str, Any]:
+        # https://cloud.google.com/storage/docs/performing-resumable-uploads#chunked-upload
+        buffer = head
+        if zipped:
+            params['contentEncoding'] = 'gzip'
+            chunks = self._compress_chunks(bytes(head), chunks)
+            buffer = bytearray()
+
+        content_type = content_type or mimetypes.guess_type(object_name)[0]
+        headers = {
+            # The total size is not known yet, whatever the caller says
+            k: v for k, v in (headers or {}).items()
+            if k.lower() != 'content-length'
+        }
+        headers.update(await self._headers())
+        headers['Content-Type'] = content_type or ''
+        session_uri = await self._initiate_upload(
+            url, object_name, params, headers, metadata=metadata,
+            session=session,
+        )
+
+        offset = 0
+        stalled = 0
+        while True:
+            exhausted = await self._fill_buffer(
+                buffer, chunks, UPLOAD_CHUNK_SIZE,
+            )
+            body = bytes(buffer[:UPLOAD_CHUNK_SIZE])
+            end = offset + len(body)
+            # The total size is only known once we have reached the last chunk
+            total = end if exhausted and len(body) == len(buffer) else '*'
+            headers.update(await self._headers())
+            headers.update({
+                'Content-Length': str(len(body)),
+                'Content-Range': f'bytes {offset}-{end - 1}/{total}',
+            })
+
+            resp = await self._put_with_retries(
+                session_uri, io.BytesIO(body), headers=headers,
+                session=session, timeout=timeout,
+            )
+            status = resp.status_code if BUILD_GCLOUD_REST else resp.status
+            if status != 308:
+                data: dict[str, Any] = await resp.json(content_type=None)
+                return data
+
+            # GCS may persist only a part of what we sent, in which case the
+            # rest must be sent again. No Range means it persisted nothing.
+            persisted_range = resp.headers.get('Range')
+            persisted = (
+                int(persisted_range.rsplit('-', 1)[-1]) + 1
+                if persisted_range else 0
+            )
+            if offset < persisted <= end:
+                del buffer[:persisted - offset]
+                offset = persisted
+                stalled = 0
+                continue
+
+            stalled += 1
+            if stalled == 5:
+                raise ValueError(
+                    f'upload made no progress: sent bytes {offset}-{end - 1}, '
+                    f'got Range "{persisted_range}"',
+                )
+            await sleep(  # type: ignore[func-returns-value,misc]
+                2. ** (stalled - 1),
+            )
+
     async def _initiate_upload(
         self, url: str, object_name: str,
         params: dict[str, str], headers: dict[str, str],
@@ -846,8 +1012,10 @@ class Storage:
             'Content-Length': str(len(metadata_)),
             'Content-Type': 'application/json; charset=UTF-8',
             'X-Upload-Content-Type': headers['Content-Type'],
-            'X-Upload-Content-Length': headers['Content-Length'],
         })
+        # Unknown when uploading from an iterator
+        if 'Content-Length' in headers:
+            post_headers['X-Upload-Content-Length'] = headers['Content-Length']
 
         s = AioSession(session) if session else self.session
         resp = await s.post(
@@ -863,6 +1031,19 @@ class Storage:
         session: Session | None = None,
         timeout: int = 30,
     ) -> dict[str, Any]:
+        resp = await self._put_with_retries(
+            session_uri, stream, headers, retries=retries,
+            session=session, timeout=timeout,
+        )
+        data: dict[str, Any] = await resp.json(content_type=None)
+        return data
+
+    async def _put_with_retries(
+        self, session_uri: str, stream: IO[AnyStr],
+        headers: dict[str, str], *, retries: int = 5,
+        session: Session | None = None,
+        timeout: int = 30,
+    ) -> Any:
         s = AioSession(session) if session else self.session
 
         original_close = stream.close
@@ -916,8 +1097,7 @@ class Storage:
         if resp is None:
             raise ValueError('null response, this should not happen')
 
-        data: dict[str, Any] = await resp.json(content_type=None)
-        return data
+        return resp
 
     async def patch_metadata(
             self, bucket: str, object_name: str, metadata: dict[str, Any],
