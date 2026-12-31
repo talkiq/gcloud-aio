@@ -23,7 +23,59 @@ SCOPES = [
     'https://www.googleapis.com/auth/pubsub',
 ]
 
+# https://cloud.google.com/pubsub/quotas#resource_limits
+PUBLISH_MAX_MESSAGES = 1000
+PUBLISH_MAX_BYTES = 10 * 1024 * 1024
+_PUBLISH_ENVELOPE_PREFIX = b'{"messages": ['
+_PUBLISH_ENVELOPE_SUFFIX = b']}'
+_PUBLISH_ENVELOPE_BYTES = (
+    len(_PUBLISH_ENVELOPE_PREFIX) + len(_PUBLISH_ENVELOPE_SUFFIX)
+)
+_PUBLISH_SEPARATOR = b', '
+_PUBLISH_SEPARATOR_BYTES = len(_PUBLISH_SEPARATOR)
+
 log = logging.getLogger(__name__)
+
+
+def _encode_publish_batches(messages: list[PubsubMessage]) -> list[bytes]:
+    payloads: list[bytes] = []
+    current: list[bytes] = []
+    current_bytes = _PUBLISH_ENVELOPE_BYTES
+
+    for message in messages:
+        encoded = json.dumps(message.to_repr()).encode('utf-8')
+        if _PUBLISH_ENVELOPE_BYTES + len(encoded) > PUBLISH_MAX_BYTES:
+            raise ValueError(
+                f'Single message of {len(encoded)} bytes exceeds the '
+                f'Pub/Sub publish limit of {PUBLISH_MAX_BYTES} bytes',
+            )
+
+        separator_bytes = _PUBLISH_SEPARATOR_BYTES if current else 0
+        would_exceed_count = len(current) >= PUBLISH_MAX_MESSAGES
+        would_exceed_bytes = (
+            current_bytes + separator_bytes + len(encoded)
+            > PUBLISH_MAX_BYTES
+        )
+        if current and (would_exceed_count or would_exceed_bytes):
+            payloads.append(
+                _PUBLISH_ENVELOPE_PREFIX
+                + _PUBLISH_SEPARATOR.join(current)
+                + _PUBLISH_ENVELOPE_SUFFIX,
+            )
+            current = []
+            current_bytes = _PUBLISH_ENVELOPE_BYTES
+            separator_bytes = 0
+
+        current.append(encoded)
+        current_bytes += separator_bytes + len(encoded)
+
+    if current:
+        payloads.append(
+            _PUBLISH_ENVELOPE_PREFIX
+            + _PUBLISH_SEPARATOR.join(current)
+            + _PUBLISH_ENVELOPE_SUFFIX,
+        )
+    return payloads
 
 
 def init_api_root(
@@ -147,21 +199,33 @@ class PublisherClient:
         if not messages:
             return {}
 
+        payloads = _encode_publish_batches(messages)
         url = f'{self._api_root}/{topic}:publish'
-
-        body = {'messages': [m.to_repr() for m in messages]}
-        payload = json.dumps(body).encode('utf-8')
-
-        headers = await self._headers()
-        headers['Content-Length'] = str(len(payload))
-
+        base_headers = await self._headers()
         s = AioSession(session) if session else self.session
-        resp = await s.post(
-            url, data=payload, headers=headers,
-            timeout=timeout,
-        )
-        data: dict[str, Any] = await resp.json()
-        return data
+
+        if len(payloads) == 1:
+            headers = {
+                **base_headers,
+                'Content-Length': str(len(payloads[0])),
+            }
+            resp = await s.post(
+                url, data=payloads[0], headers=headers,
+                timeout=timeout,
+            )
+            data: dict[str, Any] = await resp.json()
+            return data
+
+        message_ids: list[str] = []
+        for payload in payloads:
+            headers = {**base_headers, 'Content-Length': str(len(payload))}
+            resp = await s.post(
+                url, data=payload, headers=headers,
+                timeout=timeout,
+            )
+            batch_data: dict[str, Any] = await resp.json()
+            message_ids.extend(batch_data.get('messageIds', []))
+        return {'messageIds': message_ids}
 
     async def close(self) -> None:
         await self.session.close()
