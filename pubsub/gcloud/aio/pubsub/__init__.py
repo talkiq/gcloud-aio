@@ -152,9 +152,12 @@ additional gRPC overhead implemented by the upstream client.
 
 If migrating between this library and the official one, the main difference is
 this: the ``gcloud-{aio,rest}-pubsub`` publisher's ``.publish()`` method
-*immediately* publishes the messages you've provided, rather than maintaining
-our own publishing queue, implementing batching and flow control, etc. If
-you're looking for a full-featured publishing library with all the bells and
+*immediately* publishes the messages you've provided, splitting each call
+into requests as needed to fit the Pub/Sub limits. It does not queue
+messages across calls. If a later request fails, retrying the entire list
+can duplicate messages from earlier requests.
+
+If you're looking for a full-featured publishing library with all the bells and
 whistles built in, you may be interested in the upstream provider. If you're
 looking to manage your own batching / timeouts / retry / threads / etc, this
 library should be a bit easier to work with.
