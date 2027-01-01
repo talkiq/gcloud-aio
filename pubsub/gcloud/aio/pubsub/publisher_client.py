@@ -196,6 +196,12 @@ class PublisherClient:
         session: Session | None = None,
         timeout: int = 10,
     ) -> dict[str, Any]:
+        """Publish messages in batches that fit the Pub/Sub request limits.
+
+        If a batch fails, the exception propagates and later batches are
+        skipped. Earlier batches stay published, but their message IDs are
+        not returned. Retrying the entire list can duplicate messages.
+        """
         if not messages:
             return {}
 

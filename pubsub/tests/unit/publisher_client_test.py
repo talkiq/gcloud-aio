@@ -10,7 +10,9 @@ from gcloud.aio.pubsub.publisher_client import PUBLISH_MAX_MESSAGES
 
 def _make_client() -> tuple[PublisherClient, AsyncMock]:
     session = AsyncMock()
-    client = PublisherClient(api_root='http://localhost:8681/v1')
+    client = PublisherClient(
+        api_root='http://localhost:8681/v1', session=session,
+    )
     client.session = session
     return client, session
 
@@ -29,7 +31,7 @@ async def test_publish_splits_when_message_count_exceeds_limit():
     session.post.side_effect = responses
 
     messages = [
-        PubsubMessage(f'msg-{i}'.encode('utf-8'))
+        PubsubMessage(f'msg-{i}'.encode())
         for i in range(PUBLISH_MAX_MESSAGES + 1)
     ]
     result = await client.publish('projects/p/topics/t', messages)
@@ -109,3 +111,26 @@ async def test_publish_empty_messages_returns_empty_dict():
 
     assert result == {}
     assert session.post.call_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', ['post', 'json'])
+async def test_publish_stops_after_batch_error(monkeypatch, failure):
+    monkeypatch.setattr(
+        'gcloud.aio.pubsub.publisher_client.PUBLISH_MAX_MESSAGES', 1,
+    )
+    client, session = _make_client()
+    first = AsyncMock(json=AsyncMock(return_value={'messageIds': ['1']}))
+    error = RuntimeError('second batch')
+    second = error if failure == 'post' else AsyncMock(
+        json=AsyncMock(side_effect=error),
+    )
+    session.post.side_effect = [first, second]
+    messages = [PubsubMessage(data) for data in (b'a', b'b', b'c')]
+
+    with pytest.raises(RuntimeError) as exc:
+        await client.publish('projects/p/topics/t', messages)
+
+    assert exc.value is error
+    first.json.assert_called_once_with()
+    assert session.post.call_count == 2
