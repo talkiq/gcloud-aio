@@ -100,7 +100,7 @@ repos:
     additional_dependencies:
     - aiohttp==3.14.5
     - cryptography==50.0.2
-    - pyjwt==2.15.1
+    - pyjwt==2.16.0
     - requests==2.34.2
     - tenacity==9.2.1
     args:
